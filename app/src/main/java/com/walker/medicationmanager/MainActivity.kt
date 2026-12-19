@@ -81,7 +81,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -132,7 +132,7 @@ fun App() {
     MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF4CC9A6)) else lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF177E5F))) {
         Scaffold(
             topBar = {
-                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("💊 Medication Manager", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Button(onClick = { editing = null; showForm = true }) { Text("＋ Add") }

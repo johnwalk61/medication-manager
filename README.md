@@ -1,6 +1,6 @@
 # Medication Manager — Android
 
-**Version 1.4** (versionCode 5) — adds quantity-per-dose (e.g. take 2),
+**Version 1.6** (versionCode 7) — status-bar inset fix (edge-to-edge top bar) — adds quantity-per-dose (e.g. take 2),
 as-needed (PRN) medications logged on demand from Today, a month calendar
 view with per-day adherence, and an optional PIN app lock (Settings →
 App lock), on top of the home-screen widget, missed-dose follow-ups,
