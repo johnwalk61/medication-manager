@@ -1,0 +1,98 @@
+package com.walker.medicationmanager
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class AppUpdate(val versionName: String, val downloadUrl: String, val notes: String, val apkName: String)
+
+/** Checks the public GitHub repo's latest release and offers an in-app update. */
+object UpdateChecker {
+    private const val OWNER = "johnwalk61"
+
+    fun installedVersion(context: Context): String = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0"
+    } catch (e: Exception) {
+        "0.0"
+    }
+
+    fun isNewer(installed: String, latest: String): Boolean {
+        val a = installed.split(".").map { it.toIntOrNull() ?: 0 }
+        val b = latest.split(".").map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val av = a.getOrElse(i) { 0 }; val bv = b.getOrElse(i) { 0 }
+            if (bv != av) return bv > av
+        }
+        return false
+    }
+
+    suspend fun check(context: Context, repo: String): AppUpdate? = withContext(Dispatchers.IO) {
+        try {
+            val connection = (URL("https://api.github.com/repos/$OWNER/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("User-Agent", "MedicationManager-Updater")
+                connectTimeout = 10000
+                readTimeout = 10000
+            }
+            val text = connection.inputStream.bufferedReader().use { it.readText() }
+            val root = JSONObject(text)
+            val tag = root.optString("tag_name").removePrefix("v")
+            if (tag.isBlank() || !isNewer(installedVersion(context), tag)) return@withContext null
+            val assets = root.optJSONArray("assets") ?: return@withContext null
+            for (i in 0 until assets.length()) {
+                val asset = assets.optJSONObject(i) ?: continue
+                val name = asset.optString("name")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    return@withContext AppUpdate(
+                        versionName = tag,
+                        downloadUrl = asset.optString("browser_download_url"),
+                        notes = root.optString("body"),
+                        apkName = name
+                    )
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    suspend fun download(context: Context, update: AppUpdate): File = withContext(Dispatchers.IO) {
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "updates").apply { mkdirs() }
+        val out = File(dir, update.apkName)
+        val connection = (URL(update.downloadUrl).openConnection() as HttpURLConnection).apply {
+            setRequestProperty("User-Agent", "MedicationManager-Updater")
+            connectTimeout = 15000
+            readTimeout = 120000
+            instanceFollowRedirects = true
+        }
+        connection.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+        out
+    }
+
+    /** Opens the system installer for a downloaded APK. Returns false if the user must first allow installs from this app. */
+    fun openInstaller(context: Context, file: File): Boolean {
+        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            return false
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return true
+    }
+}

@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
@@ -114,6 +115,11 @@ fun App() {
     var editing by remember { mutableStateOf<Med?>(null) }
     var showForm by remember { mutableStateOf(false) }
     var unlocked by remember { mutableStateOf(!AppLock.isSet(ctx)) }
+    var appUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        appUpdate = UpdateChecker.check(ctx, "medication-manager")
+    }
     if (!unlocked) {
         MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF4CC9A6)) else lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF177E5F))) {
             LockScreen(onUnlocked = { unlocked = true })
@@ -164,9 +170,47 @@ fun App() {
                     tab == Tab.DOCTOR -> DoctorScreen(state)
                     tab == Tab.SETTINGS -> SettingsScreen(state, tickValue) { persist() }
                 }
+                if (appUpdate != null && !updateDismissed) {
+                    UpdateAvailableDialog(appUpdate!!) { updateDismissed = true }
+                }
             }
         }
     }
+}
+
+@Composable
+fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Update available: v${update.versionName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (update.notes.isNotBlank()) Text(update.notes.take(900), style = MaterialTheme.typography.bodySmall)
+                if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Downloading…", style = MaterialTheme.typography.bodySmall) }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, onClick = {
+                busy = true; error = null
+                scope.launch {
+                    try {
+                        val file = UpdateChecker.download(ctx, update)
+                        val opened = UpdateChecker.openInstaller(ctx, file)
+                        if (!opened) Toast.makeText(ctx, "Allow installs from this app, then tap Download & install again.", Toast.LENGTH_LONG).show()
+                        onDismiss()
+                    } catch (e: Exception) {
+                        error = "Download failed: ${e.message}"; busy = false
+                    }
+                }
+            }) { Text(if (busy) "Downloading…" else "Download & install") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Later") } }
+    )
 }
 
 fun nextDoseText(state: AppState): String {
