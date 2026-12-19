@@ -117,8 +117,26 @@ fun App() {
     var unlocked by remember { mutableStateOf(!AppLock.isSet(ctx)) }
     var appUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     var updateDismissed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        appUpdate = UpdateChecker.check(ctx, "medication-manager")
+    var lastUpdateCheck by remember { mutableLongStateOf(0L) }
+    val updateScope = rememberCoroutineScope()
+    // Re-check on every resume (throttled to hourly), not just at cold launch,
+    // so an already-open app still notices a new release.
+    DisposableEffect(Unit) {
+        val activity = ctx as? ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val now = System.currentTimeMillis()
+                if (now - lastUpdateCheck > 3_600_000L) {
+                    lastUpdateCheck = now
+                    updateScope.launch {
+                        val found = UpdateChecker.check(ctx, "medication-manager")
+                        if (found != null) { appUpdate = found; updateDismissed = false }
+                    }
+                }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
     if (!unlocked) {
         MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF4CC9A6)) else lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF177E5F))) {
@@ -679,6 +697,8 @@ fun SettingsScreen(state: AppState, tick: Int, persist: () -> Unit) {
     var showPinDialog by remember { mutableStateOf(false) }
     var showRemovePinDialog by remember { mutableStateOf(false) }
     var pinIsSet by remember { mutableStateOf(AppLock.isSet(ctx)) }
+    var manualUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+    val settingsScope = rememberCoroutineScope()
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         Toast.makeText(ctx, if (granted) "Notifications enabled ✓" else "Notifications not granted — reminders may not show.", Toast.LENGTH_LONG).show()
@@ -761,6 +781,19 @@ fun SettingsScreen(state: AppState, tick: Int, persist: () -> Unit) {
                 Text(if (total == 0) "nothing scheduled" else "$done/$total taken ($pct%)")
             }
         }
+
+        HorizontalDivider()
+        Text("🔄 Updates", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("The app checks GitHub Releases on launch/resume. You can also check manually:", style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = {
+            Toast.makeText(ctx, "Checking GitHub for updates…", Toast.LENGTH_SHORT).show()
+            settingsScope.launch {
+                val found = UpdateChecker.check(ctx, "medication-manager")
+                if (found != null) manualUpdate = found
+                else Toast.makeText(ctx, "You're up to date (v${UpdateChecker.installedVersion(ctx)})", Toast.LENGTH_LONG).show()
+            }
+        }, modifier = Modifier.fillMaxWidth()) { Text("Check for updates") }
+        manualUpdate?.let { upd -> UpdateAvailableDialog(upd) { manualUpdate = null } }
 
         HorizontalDivider()
         Text("🔒 App lock", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
