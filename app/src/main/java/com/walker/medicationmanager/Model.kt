@@ -1,0 +1,245 @@
+package com.walker.medicationmanager
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+enum class Slot(val id: String, val label: String, val icon: String, val defaultHour: Int, val defaultMinute: Int) {
+    MORNING("morning", "Morning", "🌅", 8, 0),
+    LUNCH("lunch", "Lunch", "☀️", 12, 30),
+    EVENING("evening", "Evening", "🌆", 18, 0),
+    BEDTIME("bedtime", "Bedtime", "🌙", 22, 0);
+
+    fun time(state: AppState): LocalTime = state.scheduleTimes[id] ?: LocalTime.of(defaultHour, defaultMinute)
+
+    companion object {
+        fun fromId(id: String): Slot? = entries.firstOrNull { it.id == id }
+    }
+}
+
+val FORMS = listOf("Tablet", "Capsule", "Liquid", "Inhaler", "Patch", "Cream / ointment", "Injection", "Drops", "Other")
+
+// Weekdays use JS getDay() numbering (0=Sunday .. 6=Saturday) so the JSON
+// backup format stays identical between the web and Android versions.
+val WEEKDAY_LABELS = mapOf(0 to "Sun", 1 to "Mon", 2 to "Tue", 3 to "Wed", 4 to "Thu", 5 to "Fri", 6 to "Sat")
+val WEEKDAY_FULL = mapOf(0 to "Sunday", 1 to "Monday", 2 to "Tuesday", 3 to "Wednesday", 4 to "Thursday", 5 to "Friday", 6 to "Saturday")
+val WEEKDAY_ORDER_MON_FIRST = listOf(1, 2, 3, 4, 5, 6, 0)
+fun LocalDate.jsDay(): Int = dayOfWeek.value % 7 // Mon=1..Sat=6, Sun=0
+fun isDaily(days: List<Int>): Boolean = days.isEmpty() || days.size >= 7
+fun daysShortLabel(days: List<Int>): String =
+    if (isDaily(days)) "Every day" else WEEKDAY_ORDER_MON_FIRST.filter { it in days }.joinToString(", ") { WEEKDAY_LABELS[it] ?: "?" }
+fun daysLongLabel(days: List<Int>): String =
+    if (isDaily(days)) "Every day" else WEEKDAY_ORDER_MON_FIRST.filter { it in days }.joinToString(", ") { WEEKDAY_FULL[it] ?: "?" }
+
+data class Med(
+    val id: String = UUID.randomUUID().toString(),
+    var name: String = "",
+    var dosage: String = "",
+    var form: String = "Tablet",
+    var slots: List<Slot> = listOf(Slot.MORNING),
+    /** JS getDay() numbers 0=Sun..6=Sat. Empty/all-7 means every day (also the default for old backups). */
+    var days: List<Int> = (0..6).toList(),
+    var instructions: String = "",
+    var purpose: String = "",
+    var prescriber: String = "",
+    var pharmacy: String = "",
+    var stock: Int? = null,
+    var lowStockAt: Int? = null,
+    var startDate: String = "",
+    var endDate: String = "",
+    var notes: String = "",
+    var active: Boolean = true,
+    /** Units taken each time (e.g. 2 tablets per dose). */
+    var quantityPerDose: Int = 1,
+    /** As-needed medication: no fixed schedule, logged on demand. */
+    var prn: Boolean = false,
+) {
+    fun qtySuffix(): String = if (quantityPerDose > 1) " ×$quantityPerDose" else ""
+    fun isLowStock(): Boolean = stock != null && lowStockAt != null && stock!! <= lowStockAt!!
+    fun isScheduledOn(date: LocalDate): Boolean {
+        if (prn) return false
+        if (!isDaily(days) && date.jsDay() !in days) return false
+        val ds = date.toString()
+        if (startDate.isNotBlank() && ds < startDate) return false
+        if (endDate.isNotBlank() && ds > endDate) return false
+        return true
+    }
+}
+
+data class AppState(
+    var meds: MutableList<Med> = mutableListOf(),
+    var scheduleTimes: MutableMap<String, LocalTime> = Slot.entries.associate { it.id to LocalTime.of(it.defaultHour, it.defaultMinute) }.toMutableMap(),
+    var reminderSlots: MutableMap<String, Boolean> = Slot.entries.associate { it.id to true }.toMutableMap(),
+    var remindersOn: Boolean = false,
+    // key: "YYYY-MM-DD|medId|slotId" -> ISO-8601 timestamp string
+    var taken: MutableMap<String, String> = mutableMapOf(),
+    // PRN log: key "YYYY-MM-DD|medId" -> "count|lastIsoTimestamp"
+    var prnTaken: MutableMap<String, String> = mutableMapOf(),
+) {
+    fun prnCount(date: LocalDate, medId: String): Int =
+        prnTaken["$date|$medId"]?.substringBefore("|")?.toIntOrNull() ?: 0
+    fun prnLastIso(date: LocalDate, medId: String): String? =
+        prnTaken["$date|$medId"]?.substringAfter("|", "")?.takeIf { it.isNotBlank() }
+    fun logPrn(med: Med, delta: Int, date: LocalDate = LocalDate.now()) {
+        val key = "$date|${med.id}"
+        val newCount = (prnCount(date, med.id) + delta).coerceAtLeast(0)
+        if (newCount == 0) {
+            prnTaken.remove(key)
+        } else {
+            prnTaken[key] = "$newCount|${java.time.Instant.now()}"
+            if (delta > 0 && med.stock != null && med.stock!! > 0) {
+                med.stock = maxOf(0, med.stock!! - med.quantityPerDose * delta)
+            } else if (delta < 0 && med.stock != null) {
+                med.stock = med.stock!! + med.quantityPerDose
+            }
+        }
+    }
+    fun activeMeds(): List<Med> = meds.filter { it.active }
+    fun medsForSlot(slot: Slot, date: LocalDate = LocalDate.now()): List<Med> =
+        activeMeds().filter { slot in it.slots && it.isScheduledOn(date) }
+    fun takenAt(date: LocalDate, medId: String, slot: Slot): String? = taken["${date}|$medId|${slot.id}"]
+    fun isTaken(date: LocalDate, medId: String, slot: Slot): Boolean = takenAt(date, medId, slot) != null
+
+    fun setTaken(medId: String, slot: Slot, value: Boolean, date: LocalDate = LocalDate.now()) {
+        val key = "$date|$medId|${slot.id}"
+        val med = meds.firstOrNull { it.id == medId }
+        if (value) {
+            if (key !in taken) {
+                taken[key] = java.time.Instant.now().toString()
+                if (med?.stock != null && med.stock!! > 0) med.stock = maxOf(0, med.stock!! - med.quantityPerDose)
+            }
+        } else {
+            if (taken.remove(key) != null && med?.stock != null) med.stock = med.stock!! + med.quantityPerDose
+        }
+    }
+
+    fun adherence(date: LocalDate): Triple<Int, Int, Int?> {
+        var total = 0; var done = 0
+        for (s in Slot.entries) for (m in medsForSlot(s, date)) {
+            total++; if (isTaken(date, m.id, s)) done++
+        }
+        val pct = if (total == 0) null else (done * 100.0 / total).toInt()
+        return Triple(done, total, pct)
+    }
+}
+
+fun fmtTime(t: LocalTime): String =
+    t.format(DateTimeFormatter.ofPattern("h:mm a"))
+
+/** Persists state as JSON in the same schema as the web app's backup
+ *  (morning/lunch/evening/bedtime ids, taken keys, etc.), so backups move
+ *  freely between the web and Android versions. */
+object Store {
+    private fun file(ctx: Context) = File(ctx.filesDir, "medication-state.json")
+
+    fun load(ctx: Context): AppState {
+        return try {
+            val f = file(ctx)
+            if (!f.exists()) seed().also { save(ctx, it) } else fromJson(JSONObject(f.readText()))
+        } catch (e: Exception) {
+            seed()
+        }
+    }
+
+    fun save(ctx: Context, state: AppState) {
+        try { file(ctx).writeText(toJson(state).toString(2)) } catch (e: Exception) { /* storage unavailable */ }
+    }
+
+    fun seed(): AppState = AppState(
+        meds = mutableListOf(
+            Med(name = "Lisinopril (example)", dosage = "10 mg", form = "Tablet", slots = listOf(Slot.MORNING),
+                instructions = "One tablet by mouth, with water.", purpose = "Blood pressure — example, replace with your own",
+                lowStockAt = 7, notes = "Example medication — edit or delete it."),
+            Med(name = "Vitamin D (example)", dosage = "1000 IU", form = "Capsule", slots = listOf(Slot.MORNING, Slot.EVENING),
+                instructions = "Take with food.", lowStockAt = 7),
+        )
+    )
+
+    fun toJson(state: AppState): JSONObject {
+        val root = JSONObject()
+        root.put("version", 1)
+        val meds = JSONArray()
+        for (m in state.meds) {
+            val o = JSONObject()
+            o.put("id", m.id); o.put("name", m.name); o.put("dosage", m.dosage); o.put("form", m.form)
+            o.put("slots", JSONArray(m.slots.map { it.id }))
+            o.put("days", JSONArray(m.days))
+            o.put("instructions", m.instructions); o.put("purpose", m.purpose); o.put("prescriber", m.prescriber)
+            o.put("pharmacy", m.pharmacy)
+            if (m.stock != null) o.put("stock", m.stock)
+            if (m.lowStockAt != null) o.put("lowStockAt", m.lowStockAt)
+            o.put("startDate", m.startDate); o.put("endDate", m.endDate); o.put("notes", m.notes); o.put("active", m.active)
+            o.put("quantityPerDose", m.quantityPerDose); o.put("prn", m.prn)
+            meds.put(o)
+        }
+        root.put("meds", meds)
+        val times = JSONObject()
+        for ((k, v) in state.scheduleTimes) times.put(k, "%02d:%02d".format(v.hour, v.minute))
+        root.put("scheduleTimes", times)
+        val rem = JSONObject()
+        for ((k, v) in state.reminderSlots) rem.put(k, v)
+        root.put("reminderSlots", rem)
+        root.put("remindersOn", state.remindersOn)
+        val taken = JSONObject()
+        for ((k, v) in state.taken) taken.put(k, v)
+        root.put("taken", taken)
+        val prnTaken = JSONObject()
+        for ((k, v) in state.prnTaken) prnTaken.put(k, v)
+        root.put("prnTaken", prnTaken)
+        return root
+    }
+
+    fun fromJson(root: JSONObject): AppState {
+        val state = seed()
+        state.meds = mutableListOf()
+        val meds = root.optJSONArray("meds") ?: JSONArray()
+        for (i in 0 until meds.length()) {
+            val o = meds.getJSONObject(i)
+            val slotsArr = o.optJSONArray("slots") ?: JSONArray()
+            val slots = (0 until slotsArr.length()).mapNotNull { Slot.fromId(slotsArr.optString(it)) }
+            val daysArr = o.optJSONArray("days")
+            val days = if (daysArr == null) (0..6).toList()
+                else (0 until daysArr.length()).map { daysArr.optInt(it, -1) }.filter { it in 0..6 }.distinct().sorted()
+            state.meds.add(
+                Med(
+                    id = o.optString("id", UUID.randomUUID().toString()),
+                    name = o.optString("name"), dosage = o.optString("dosage"), form = o.optString("form", "Tablet"),
+                    slots = if (slots.isEmpty()) listOf(Slot.MORNING) else slots,
+                    days = if (days.isEmpty()) (0..6).toList() else days,
+                    instructions = o.optString("instructions"), purpose = o.optString("purpose"),
+                    prescriber = o.optString("prescriber"), pharmacy = o.optString("pharmacy"),
+                    stock = if (o.has("stock") && !o.isNull("stock")) o.optInt("stock") else null,
+                    lowStockAt = if (o.has("lowStockAt") && !o.isNull("lowStockAt")) o.optInt("lowStockAt") else null,
+                    startDate = o.optString("startDate"), endDate = o.optString("endDate"),
+                    notes = o.optString("notes"), active = o.optBoolean("active", true),
+                    quantityPerDose = o.optInt("quantityPerDose", 1).coerceAtLeast(1),
+                    prn = o.optBoolean("prn", false),
+                )
+            )
+        }
+        val times = root.optJSONObject("scheduleTimes")
+        if (times != null) for (s in Slot.entries) {
+            val v = times.optString(s.id, "")
+            if (v.length == 5) try { state.scheduleTimes[s.id] = LocalTime.parse(v) } catch (e: Exception) { }
+        }
+        val rem = root.optJSONObject("reminderSlots")
+        if (rem != null) for (s in Slot.entries) if (rem.has(s.id)) state.reminderSlots[s.id] = rem.optBoolean(s.id, true)
+        state.remindersOn = root.optBoolean("remindersOn", false)
+        val taken = root.optJSONObject("taken")
+        if (taken != null) {
+            val keys = taken.keys()
+            while (keys.hasNext()) { val k = keys.next(); state.taken[k] = taken.optString(k) }
+        }
+        val prnTaken = root.optJSONObject("prnTaken")
+        if (prnTaken != null) {
+            val keys = prnTaken.keys()
+            while (keys.hasNext()) { val k = keys.next(); state.prnTaken[k] = prnTaken.optString(k) }
+        }
+        return state
+    }
+}

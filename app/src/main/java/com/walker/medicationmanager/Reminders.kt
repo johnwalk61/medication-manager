@@ -1,0 +1,194 @@
+package com.walker.medicationmanager
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+
+object Reminders {
+    const val CHANNEL_ID = "medication_reminders"
+    const val EXTRA_SLOT = "slot"
+    const val EXTRA_ACTION = "action" // "snooze" | "taken"
+    const val EXTRA_FOLLOWUP = "followup"
+    private const val REQ_BASE = 1000
+
+    fun ensureChannel(ctx: Context) {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val ch = NotificationChannel(CHANNEL_ID, "Medication reminders", NotificationManager.IMPORTANCE_HIGH)
+            ch.description = "Reminders to take your scheduled medications"
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    fun canScheduleExact(ctx: Context): Boolean {
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return false
+        return am.canScheduleExactAlarms()
+    }
+
+    /** (Re)schedule the next occurrence of every enabled slot reminder. */
+    fun scheduleAll(ctx: Context, state: AppState) {
+        ensureChannel(ctx)
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        for (slot in Slot.entries) {
+            val pi = pendingIntent(ctx, slot, REQ_BASE + slot.ordinal)
+            am.cancel(pi)
+            val followupPi = followupPendingIntent(ctx, slot, REQ_BASE + 100 + slot.ordinal)
+            am.cancel(followupPi)
+            if (!state.remindersOn || state.reminderSlots[slot.id] != true) continue
+            // Next day this slot actually has a medication (handles weekly meds).
+            val trigger = nextSlotOccurrence(state, slot) ?: continue
+            setAlarm(ctx, am, trigger, pi)
+            // Missed-dose follow-up 2 hours later (receiver skips it if all taken by then).
+            setAlarm(ctx, am, trigger + 2 * 60 * 60 * 1000L, followupPi)
+        }
+    }
+
+    fun scheduleOne(ctx: Context, slot: Slot, triggerMillis: Long, requestCode: Int) {
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        val pi = snoozePendingIntent(ctx, slot, requestCode)
+        setAlarm(ctx, am, triggerMillis, pi)
+    }
+
+    private fun setAlarm(ctx: Context, am: AlarmManager, triggerMillis: Long, pi: PendingIntent) {
+        try {
+            if (canScheduleExact(ctx)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi)
+        } catch (e: SecurityException) {
+            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pi) } catch (_: Exception) { }
+        }
+    }
+
+    /** First future date+time this slot has any medication scheduled (checks
+     *  the next 8 days so a once-a-week medication still gets its alarm). */
+    fun nextSlotOccurrence(state: AppState, slot: Slot): Long? {
+        val now = LocalDateTime.now()
+        for (offset in 0..7) {
+            val date = now.toLocalDate().plusDays(offset.toLong())
+            if (state.medsForSlot(slot, date).isEmpty()) continue
+            val target = LocalDateTime.of(date, slot.time(state))
+            if (target.isAfter(now.plusMinutes(1))) return target.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        }
+        return null
+    }
+
+    fun nextOccurrence(time: LocalTime): Long {
+        val now = LocalDateTime.now()
+        var target = LocalDateTime.of(now.toLocalDate(), time)
+        if (!target.isAfter(now.plusMinutes(1))) target = target.plusDays(1)
+        return target.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    }
+
+    fun pendingIntent(ctx: Context, slot: Slot, requestCode: Int): PendingIntent {
+        val intent = Intent(ctx, ReminderReceiver::class.java).putExtra(EXTRA_SLOT, slot.id)
+        return PendingIntent.getBroadcast(ctx, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun snoozePendingIntent(ctx: Context, slot: Slot, requestCode: Int): PendingIntent {
+        val intent = Intent(ctx, ReminderReceiver::class.java).putExtra(EXTRA_SLOT, slot.id)
+        return PendingIntent.getBroadcast(ctx, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun followupPendingIntent(ctx: Context, slot: Slot, requestCode: Int): PendingIntent {
+        val intent = Intent(ctx, ReminderReceiver::class.java).putExtra(EXTRA_SLOT, slot.id).putExtra(EXTRA_FOLLOWUP, true)
+        return PendingIntent.getBroadcast(ctx, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun showNotification(ctx: Context, slot: Slot, meds: List<Med>, isTest: Boolean = false, missed: Boolean = false) {
+        ensureChannel(ctx)
+        val names = meds.joinToString(", ") { if (it.dosage.isNotBlank()) "${it.name} ${it.dosage}" else it.name }
+        val title = when {
+            isTest -> "💊 Medication reminders (test)"
+            missed -> "⏰ Missed your ${slot.label} medications?"
+            else -> "💊 ${slot.label} medications"
+        }
+        val body = if (isTest) "Test reminder — your medication reminders are working."
+                   else if (missed) "Your ${slot.label} medication${if (meds.size == 1) "" else "s"} weren't marked taken yet: $names"
+                   else "Time for your ${slot.label} medication${if (meds.size == 1) "" else "s"}: $names"
+
+        val openIntent = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openPi = PendingIntent.getActivity(ctx, 2000 + slot.ordinal, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        fun actionPi(action: String, req: Int): PendingIntent {
+            val i = Intent(ctx, ReminderActionReceiver::class.java)
+                .putExtra(EXTRA_SLOT, slot.id).putExtra(EXTRA_ACTION, action)
+            return PendingIntent.getBroadcast(ctx, req, i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        val builder = NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openPi)
+            .setAutoCancel(true)
+        if (!isTest) {
+            builder.addAction(android.R.drawable.ic_menu_agenda, "Mark all taken", actionPi("taken", 3000 + slot.ordinal))
+            builder.addAction(android.R.drawable.ic_lock_idle_alarm, "Snooze 10 min", actionPi("snooze", 4000 + slot.ordinal))
+        }
+        try {
+            NotificationManagerCompat.from(ctx).notify(5000 + slot.ordinal, builder.build())
+        } catch (e: SecurityException) { /* notification permission not granted yet */ }
+    }
+
+    fun cancelNotification(ctx: Context, slot: Slot) {
+        NotificationManagerCompat.from(ctx).cancel(5000 + slot.ordinal)
+    }
+}
+
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val slotId = intent.getStringExtra(Reminders.EXTRA_SLOT) ?: return
+        val slot = Slot.fromId(slotId) ?: return
+        val state = Store.load(context)
+        val meds = state.medsForSlot(slot)
+        val isFollowup = intent.getBooleanExtra(Reminders.EXTRA_FOLLOWUP, false)
+        // Skip (but still reschedule for tomorrow) if nothing due or all taken.
+        if (meds.isNotEmpty() && !meds.all { state.isTaken(LocalDate.now(), it.id, slot) }) {
+            Reminders.showNotification(context, slot, meds, missed = isFollowup)
+        }
+        Reminders.scheduleAll(context, state)
+    }
+}
+
+class ReminderActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val slotId = intent.getStringExtra(Reminders.EXTRA_SLOT) ?: return
+        val slot = Slot.fromId(slotId) ?: return
+        val state = Store.load(context)
+        when (intent.getStringExtra(Reminders.EXTRA_ACTION)) {
+            "taken" -> {
+                for (m in state.medsForSlot(slot)) state.setTaken(m.id, slot, true)
+                Store.save(context, state)
+                MedWidgetProvider.updateAll(context)
+                Reminders.cancelNotification(context, slot)
+            }
+            "snooze" -> {
+                Reminders.cancelNotification(context, slot)
+                Reminders.scheduleOne(context, slot, System.currentTimeMillis() + 10 * 60 * 1000, 6000 + slot.ordinal)
+            }
+        }
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Reminders.scheduleAll(context, Store.load(context))
+    }
+}
