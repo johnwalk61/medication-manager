@@ -150,6 +150,30 @@ object Reminders {
     fun cancelNotification(ctx: Context, slot: Slot) {
         NotificationManagerCompat.from(ctx).cancel(5000 + slot.ordinal)
     }
+
+    private fun isSlotNotificationActive(ctx: Context, slot: Slot): Boolean {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        return runCatching { nm.activeNotifications.any { it.id == 5000 + slot.ordinal } }.getOrDefault(false)
+    }
+
+    /**
+     * Reconcile today's slot notifications after doses are recorded in the app:
+     * cancel a slot's notification once all its meds are taken today; if only
+     * some are taken, refresh the visible notification to list just the rest.
+     */
+    fun dismissCompletedSlots(ctx: Context, state: AppState) {
+        val today = LocalDate.now()
+        for (slot in Slot.entries) {
+            val meds = state.medsForSlot(slot, today)
+            if (meds.isEmpty()) continue
+            val remaining = meds.filterNot { state.isTaken(today, it.id, slot) }
+            when {
+                remaining.isEmpty() -> cancelNotification(ctx, slot)
+                remaining.size < meds.size && isSlotNotificationActive(ctx, slot) ->
+                    showNotification(ctx, slot, remaining)
+            }
+        }
+    }
 }
 
 class ReminderReceiver : BroadcastReceiver() {

@@ -145,7 +145,7 @@ fun App() {
         return
     }
 
-    fun persist() { Store.save(ctx, state); Reminders.scheduleAll(ctx, state); MedWidgetProvider.updateAll(ctx); tick++ }
+    fun persist() { Store.save(ctx, state); Reminders.scheduleAll(ctx, state); Reminders.dismissCompletedSlots(ctx, state); MedWidgetProvider.updateAll(ctx); tick++ }
 
     MaterialTheme(colorScheme = if (androidx.compose.foundation.isSystemInDarkTheme()) darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF4CC9A6)) else lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF177E5F))) {
         Scaffold(
