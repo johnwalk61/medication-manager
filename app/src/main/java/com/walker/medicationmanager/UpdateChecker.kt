@@ -37,33 +37,54 @@ object UpdateChecker {
         return false
     }
 
-    suspend fun check(context: Context, repo: String): AppUpdate? = withContext(Dispatchers.IO) {
+    sealed interface UpdateCheckOutcome {
+        data class Found(val update: AppUpdate) : UpdateCheckOutcome
+        data class UpToDate(val latestTag: String) : UpdateCheckOutcome
+        data class Failed(val message: String) : UpdateCheckOutcome
+    }
+
+    /** Silent check for automatic resume checks: null on no-update and on any failure. */
+    suspend fun check(context: Context, repo: String): AppUpdate? =
+        (checkVerbose(context, repo) as? UpdateCheckOutcome.Found)?.update
+
+    /** Like [check], but distinguishes up-to-date from a failed check so the UI can say so. */
+    suspend fun checkVerbose(context: Context, repo: String): UpdateCheckOutcome = withContext(Dispatchers.IO) {
         try {
             val connection = (URL("https://api.github.com/repos/$OWNER/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
                 setRequestProperty("User-Agent", "MedicationManager-Updater")
                 connectTimeout = 10000
                 readTimeout = 10000
             }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                val errBody = runCatching { connection.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
+                val snippet = errBody.replace(Regex("\\s+"), " ").trim().take(140).ifBlank { "no response body" }
+                return@withContext UpdateCheckOutcome.Failed("GitHub API returned $code: $snippet")
+            }
             val text = connection.inputStream.bufferedReader().use { it.readText() }
             val root = JSONObject(text)
             val tag = root.optString("tag_name").removePrefix("v")
-            if (tag.isBlank() || !isNewer(installedVersion(context), tag)) return@withContext null
-            val assets = root.optJSONArray("assets") ?: return@withContext null
+            if (tag.isBlank()) return@withContext UpdateCheckOutcome.Failed("GitHub release response had no tag")
+            if (!isNewer(installedVersion(context), tag)) return@withContext UpdateCheckOutcome.UpToDate(tag)
+            val assets = root.optJSONArray("assets")
+                ?: return@withContext UpdateCheckOutcome.Failed("Release v$tag had no assets")
             for (i in 0 until assets.length()) {
                 val asset = assets.optJSONObject(i) ?: continue
                 val name = asset.optString("name")
                 if (name.endsWith(".apk", ignoreCase = true)) {
-                    return@withContext AppUpdate(
-                        versionName = tag,
-                        downloadUrl = asset.optString("browser_download_url"),
-                        notes = root.optString("body"),
-                        apkName = name
+                    return@withContext UpdateCheckOutcome.Found(
+                        AppUpdate(
+                            versionName = tag,
+                            downloadUrl = asset.optString("browser_download_url"),
+                            notes = root.optString("body"),
+                            apkName = name
+                        )
                     )
                 }
             }
-            null
+            UpdateCheckOutcome.Failed("Release v$tag has no .apk asset")
         } catch (e: Exception) {
-            null
+            UpdateCheckOutcome.Failed("Update check failed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 

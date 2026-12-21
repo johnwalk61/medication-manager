@@ -788,9 +788,13 @@ fun SettingsScreen(state: AppState, tick: Int, persist: () -> Unit) {
         OutlinedButton(onClick = {
             Toast.makeText(ctx, "Checking GitHub for updates…", Toast.LENGTH_SHORT).show()
             settingsScope.launch {
-                val found = UpdateChecker.check(ctx, "medication-manager")
-                if (found != null) manualUpdate = found
-                else Toast.makeText(ctx, "You're up to date (v${UpdateChecker.installedVersion(ctx)})", Toast.LENGTH_LONG).show()
+                when (val outcome = UpdateChecker.checkVerbose(ctx, "medication-manager")) {
+                    is UpdateChecker.UpdateCheckOutcome.Found -> manualUpdate = outcome.update
+                    is UpdateChecker.UpdateCheckOutcome.UpToDate ->
+                        Toast.makeText(ctx, "You're up to date (v${UpdateChecker.installedVersion(ctx)}; latest is v${outcome.latestTag})", Toast.LENGTH_LONG).show()
+                    is UpdateChecker.UpdateCheckOutcome.Failed ->
+                        Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
+                }
             }
         }, modifier = Modifier.fillMaxWidth()) { Text("Check for updates") }
         manualUpdate?.let { upd -> UpdateAvailableDialog(upd) { manualUpdate = null } }
