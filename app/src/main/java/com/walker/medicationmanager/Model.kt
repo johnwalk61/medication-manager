@@ -93,6 +93,7 @@ data class AppState(
     var scheduleTimes: MutableMap<String, LocalTime> = Slot.entries.associate { it.id to LocalTime.of(it.defaultHour, it.defaultMinute) }.toMutableMap(),
     var reminderSlots: MutableMap<String, Boolean> = Slot.entries.associate { it.id to true }.toMutableMap(),
     var remindersOn: Boolean = false,
+    var speakReminders: Boolean = false,
     // key: "YYYY-MM-DD|medId|slotId" -> ISO-8601 timestamp string
     var taken: MutableMap<String, String> = mutableMapOf(),
     // PRN log: key "YYYY-MM-DD|medId" -> "count|lastIsoTimestamp"
@@ -215,6 +216,7 @@ object Store {
         for ((k, v) in state.reminderSlots) rem.put(k, v)
         root.put("reminderSlots", rem)
         root.put("remindersOn", state.remindersOn)
+        root.put("speakReminders", state.speakReminders)
         val taken = JSONObject()
         for ((k, v) in state.taken) taken.put(k, v)
         root.put("taken", taken)
@@ -260,6 +262,7 @@ object Store {
         val rem = root.optJSONObject("reminderSlots")
         if (rem != null) for (s in Slot.entries) if (rem.has(s.id)) state.reminderSlots[s.id] = rem.optBoolean(s.id, true)
         state.remindersOn = root.optBoolean("remindersOn", false)
+        state.speakReminders = root.optBoolean("speakReminders", false)
         val taken = root.optJSONObject("taken")
         if (taken != null) {
             val keys = taken.keys()

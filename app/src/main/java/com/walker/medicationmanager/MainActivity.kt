@@ -842,6 +842,19 @@ fun SettingsScreen(state: AppState, tick: Int, persist: () -> Unit) {
             Text("Reminders on", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Switch(checked = state.remindersOn, onCheckedChange = { state.remindersOn = it; persist() })
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Speak reminders aloud", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Switch(checked = state.speakReminders, onCheckedChange = { state.speakReminders = it; persist() })
+        }
+        Text(
+            "When a reminder fires, your device's voice announces the slot and medication names. Uses system text-to-speech — no extra permission needed.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(
+            onClick = { Reminders.speak(ctx, "Time for your Morning medications.") },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Test voice") }
         Slot.entries.forEach { slot ->
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

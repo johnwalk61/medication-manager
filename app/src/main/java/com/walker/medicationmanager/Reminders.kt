@@ -7,6 +7,11 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -147,6 +152,53 @@ object Reminders {
         } catch (e: SecurityException) { /* notification permission not granted yet */ }
     }
 
+    /** Spoken version of the reminder body (no emoji), for text-to-speech. */
+    fun spokenReminderText(slot: Slot, meds: List<Med>, missed: Boolean = false): String {
+        val names = meds.joinToString(", ") { if (it.dosage.isNotBlank()) "${it.name} ${it.dosage}" else it.name }
+        return if (missed) {
+            "Missed your ${slot.label} medications. They weren't marked taken yet: $names"
+        } else {
+            "Time for your ${slot.label} medications: $names"
+        }
+    }
+
+    /** Speak [text] with the system TTS voice; [onDone] fires exactly once (also on failure/timeout). */
+    fun speak(ctx: Context, text: String, onDone: () -> Unit = {}) {
+        var tts: TextToSpeech? = null
+        var finished = false
+        fun finish() {
+            if (finished) return
+            finished = true
+            runCatching { tts?.stop() }
+            runCatching { tts?.shutdown() }
+            onDone()
+        }
+        val handler = Handler(Looper.getMainLooper())
+        handler.postDelayed({ finish() }, 20_000)
+        tts = TextToSpeech(ctx.applicationContext) { status ->
+            if (finished) return@TextToSpeech
+            if (status != TextToSpeech.SUCCESS) {
+                finish()
+                return@TextToSpeech
+            }
+            val langResult = tts?.setLanguage(java.util.Locale.getDefault())
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                finish()
+                return@TextToSpeech
+            }
+            val params = Bundle().apply { putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "med-reminder") }
+            val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "med-reminder")
+            if (res != TextToSpeech.SUCCESS) finish()
+        }
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) = finish()
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) = finish()
+            override fun onError(utteranceId: String?, errorCode: Int) = finish()
+        })
+    }
+
     fun cancelNotification(ctx: Context, slot: Slot) {
         NotificationManagerCompat.from(ctx).cancel(5000 + slot.ordinal)
     }
@@ -186,6 +238,11 @@ class ReminderReceiver : BroadcastReceiver() {
         // Skip (but still reschedule for tomorrow) if nothing due or all taken.
         if (meds.isNotEmpty() && !meds.all { state.isTaken(LocalDate.now(), it.id, slot) }) {
             Reminders.showNotification(context, slot, meds, missed = isFollowup)
+            if (state.speakReminders) {
+                // Keep the receiver (and process) alive until the utterance finishes.
+                val pending = goAsync()
+                Reminders.speak(context, Reminders.spokenReminderText(slot, meds, missed = isFollowup)) { pending.finish() }
+            }
         }
         Reminders.scheduleAll(context, state)
     }
