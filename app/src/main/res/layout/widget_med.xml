@@ -30,4 +30,11 @@
         android:text="Today"
         android:textColor="#66788A"
         android:textSize="13sp" />
+    <Button
+        android:id="@+id/widget_take_next"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="✓ Taken"
+        android:textSize="13sp" />
 </LinearLayout>

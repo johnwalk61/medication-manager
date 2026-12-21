@@ -61,6 +61,23 @@ data class Med(
 ) {
     fun qtySuffix(): String = if (quantityPerDose > 1) " ×$quantityPerDose" else ""
     fun isLowStock(): Boolean = stock != null && lowStockAt != null && stock!! <= lowStockAt!!
+    /** Days from [from] until stock can't cover a full scheduled dose (null = untracked, PRN, or >1 year). */
+    fun daysOfStockLeft(from: LocalDate = LocalDate.now()): Int? {
+        val initial = stock ?: return null
+        if (prn) return null
+        var remaining = initial
+        var date = from
+        for (step in 0..370) {
+            val need = slots.count { isScheduledOn(date) } * quantityPerDose.coerceAtLeast(1)
+            if (need > 0 && remaining < need) {
+                return java.time.temporal.ChronoUnit.DAYS.between(from, date).toInt()
+            }
+            remaining -= need
+            date = date.plusDays(1)
+        }
+        return null
+    }
+
     fun isScheduledOn(date: LocalDate): Boolean {
         if (prn) return false
         if (!isDaily(days) && date.jsDay() !in days) return false
@@ -116,6 +133,19 @@ data class AppState(
         } else {
             if (taken.remove(key) != null && med?.stock != null) med.stock = med.stock!! + med.quantityPerDose
         }
+    }
+
+    /** Next slot on [date] with untaken meds due: earliest upcoming, else earliest overdue. */
+    fun nextDueSlot(date: LocalDate = LocalDate.now()): Slot? {
+        val nowMinutes = LocalTime.now().let { it.hour * 60 + it.minute }
+        val candidates = Slot.entries.filter { slot ->
+            val meds = medsForSlot(slot, date)
+            meds.isNotEmpty() && !meds.all { isTaken(date, it.id, slot) }
+        }.sortedBy { it.time(this).let { t -> t.hour * 60 + t.minute } }
+        if (candidates.isEmpty()) return null
+        if (date != LocalDate.now()) return candidates.first()
+        return candidates.firstOrNull { it.time(this).let { t -> t.hour * 60 + t.minute } >= nowMinutes }
+            ?: candidates.first()
     }
 
     fun adherence(date: LocalDate): Triple<Int, Int, Int?> {

@@ -369,7 +369,86 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = { if (totalToday == 0) 0f else doneToday.toFloat() / totalToday }, modifier = Modifier.fillMaxWidth())
             }
-            if (refills.isNotEmpty()) Text("⚠ Refill soon: ${refills.joinToString(", ") { "${it.name} (${it.stock} left)" }}", color = MaterialTheme.colorScheme.error)
+            if (refills.isNotEmpty()) {
+                val fmt = DateTimeFormatter.ofPattern("MMM d")
+                val refillText = refills.joinToString("\n") { med ->
+                    val days = med.daysOfStockLeft(today)
+                    if (days != null) {
+                        val runsOut = today.plusDays(days.toLong())
+                        "⚠ ${med.name}: ${med.stock} left — runs out ~${runsOut.format(fmt)} (order by ${runsOut.minusDays(5).format(fmt)})"
+                    } else {
+                        "⚠ ${med.name} (${med.stock} left)"
+                    }
+                }
+                Text(refillText, color = MaterialTheme.colorScheme.error)
+            }
+        }
+        item {
+            val nextSlot = state.nextDueSlot(today)
+            if (nextSlot != null) {
+                val remaining = state.medsForSlot(nextSlot).filterNot { state.isTaken(today, it.id, nextSlot) }
+                val overdue = nextSlot.time(state) < LocalTime.now()
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { expandedOverrides[nextSlot.id] = true }
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (overdue) "⏰ Due now — ${nextSlot.label}" else "⏭ Up next — ${nextSlot.label} at ${fmtTime(nextSlot.time(state))}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            remaining.joinToString(", ") { "${it.name}${if (it.dosage.isNotBlank()) " ${it.dosage}" else ""}" },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Button(onClick = { remaining.forEach { state.setTaken(it.id, nextSlot, true) }; persist() }) {
+                            Text("✓ Mark all taken")
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            val yesterday = today.minusDays(1)
+            val missed = Slot.entries.flatMap { slot ->
+                state.medsForSlot(slot, yesterday)
+                    .filter { !state.isTaken(yesterday, it.id, slot) }
+                    .map { slot to it }
+            }
+            if (missed.isNotEmpty()) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "⏰ Missed yesterday",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        missed.forEach { (slot, med) ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${med.name}${if (med.dosage.isNotBlank()) " — ${med.dosage}" else ""}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Text(
+                                        "${slot.label} · ${fmtTime(slot.time(state))}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                                OutlinedButton(onClick = { state.setTaken(med.id, slot, true, yesterday); persist() }) {
+                                    Text("Took late")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (state.activeMeds().isEmpty()) {
             item { Text("No medications yet. Tap “＋ Add” to add your first one and assign it to Morning, Lunch, Evening, or Bedtime.", Modifier.padding(16.dp)) }
@@ -672,6 +751,29 @@ fun DoctorScreen(state: AppState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("For My Doctor", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("A clean summary of everything you're currently taking. Copy it into a portal message, share it, or save the CSV for your appointment.", style = MaterialTheme.typography.bodyMedium)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Adherence — last 14 days", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val chartToday = LocalDate.now()
+                for (offset in 13 downTo 0) {
+                    val date = chartToday.minusDays(offset.toLong())
+                    val (done, total, pct) = state.adherence(date)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            date.format(DateTimeFormatter.ofPattern("EEE MMM d")),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.width(86.dp)
+                        )
+                        LinearProgressIndicator(
+                            progress = { if (total == 0) 0f else done.toFloat() / total },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (total == 0) "—" else "$done/$total · $pct%", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
         Card(Modifier.fillMaxWidth()) {
             Text(text, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
         }
