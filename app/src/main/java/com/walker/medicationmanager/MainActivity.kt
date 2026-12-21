@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
 }
 
 enum class Tab(val label: String, val icon: String) {
-    TODAY("Today", "📅"), CALENDAR("Calendar", "🗓️"), MEDS("Medications", "💊"), DOCTOR("Doctor", "🩺"), SETTINGS("Settings", "⏰")
+    TODAY("Today", "📅"), CALENDAR("Calendar", "🗓️"), MEDS("Meds", "💊"), DOCTOR("Doctor", "🩺"), SETTINGS("Settings", "⏰")
 }
 
 /** Optional PIN lock: salted SHA-256 pin stored in plain prefs (hash only, never the pin). */
