@@ -353,6 +353,9 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
     for (i in 0..6) { val (d, t, _) = state.adherence(today.minusDays(i.toLong())); done7 += d; tot7 += t }
     val pct7 = if (tot7 == 0) null else (done7 * 100 / tot7)
     val refills = state.activeMeds().filter { it.isLowStock() }
+    // Per-slot expand/collapse overrides; absent = default (collapsed when the
+    // slot is complete or empty, expanded otherwise).
+    val expandedOverrides = remember { mutableStateMapOf<String, Boolean>() }
 
     LazyColumn(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -375,9 +378,16 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
             val meds = state.medsForSlot(slot)
             val (statusText, _) = slotStatus(state, slot)
             val done = meds.count { state.isTaken(today, it.id, slot) }
+            val allTaken = meds.isNotEmpty() && done == meds.size
+            val expanded = expandedOverrides[slot.id] ?: (!allTaken && meds.isNotEmpty())
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { expandedOverrides[slot.id] = !expanded }
+                    ) {
+                        Text(if (expanded) "▾" else "▸", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.width(6.dp))
                         Text("${slot.icon} ${slot.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
                         Text("🕗 ${fmtTime(slot.time(state))} · $statusText · $done/${meds.size} taken", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
@@ -387,22 +397,24 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                             OutlinedButton(onClick = { meds.forEach { state.setTaken(it.id, slot, false) }; persist() }) { Text("Uncheck all") }
                         }
                     }
-                    if (meds.isEmpty()) Text("Nothing scheduled.", style = MaterialTheme.typography.bodyMedium)
-                    meds.forEach { med ->
-                        val taken = state.isTaken(today, med.id, slot)
-                        val takenAt = state.takenAt(today, med.id, slot)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it); persist() })
-                            Column {
-                                Text("${med.name}${if (med.dosage.isNotBlank()) " — ${med.dosage}" else ""}${med.qtySuffix()} (${med.form})",
-                                    fontWeight = FontWeight.SemiBold,
-                                    style = if (taken) MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else MaterialTheme.typography.bodyLarge)
-                                val detail = buildString {
-                                    if (med.instructions.isNotBlank()) append(med.instructions)
-                                    if (taken && takenAt != null) append(" · taken ${try { LocalTime.parse(takenAt.substring(11, 19)).format(DateTimeFormatter.ofPattern("h:mm a")) } catch (e: Exception) { "" }}")
-                                    if (med.isLowStock()) append("  ⚠ ${med.stock} left — refill soon")
+                    if (expanded) {
+                        if (meds.isEmpty()) Text("Nothing scheduled.", style = MaterialTheme.typography.bodyMedium)
+                        meds.forEach { med ->
+                            val taken = state.isTaken(today, med.id, slot)
+                            val takenAt = state.takenAt(today, med.id, slot)
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it); persist() })
+                                Column {
+                                    Text("${med.name}${if (med.dosage.isNotBlank()) " — ${med.dosage}" else ""}${med.qtySuffix()} (${med.form})",
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = if (taken) MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else MaterialTheme.typography.bodyLarge)
+                                    val detail = buildString {
+                                        if (med.instructions.isNotBlank()) append(med.instructions)
+                                        if (taken && takenAt != null) append(" · taken ${try { LocalTime.parse(takenAt.substring(11, 19)).format(DateTimeFormatter.ofPattern("h:mm a")) } catch (e: Exception) { "" }}")
+                                        if (med.isLowStock()) append("  ⚠ ${med.stock} left — refill soon")
+                                    }
+                                    if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
