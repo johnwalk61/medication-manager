@@ -703,7 +703,7 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (lookingUp) "Looking up…" else "🔍 Look up description") }
             Text(
-                "Fills “What it's for” with a short description of the med — FDA label indications/description (openFDA) first, falling back to Wikipedia. Review and edit before saving.",
+                "Fills “What is it?” with a short description of the med — FDA label indications/description (openFDA) first, falling back to Wikipedia. Review and edit before saving.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
