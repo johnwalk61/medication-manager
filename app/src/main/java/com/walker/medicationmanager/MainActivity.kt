@@ -636,6 +636,9 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
     var prn by remember(existing?.id) { mutableStateOf(existing?.prn ?: false) }
     var error by remember { mutableStateOf("") }
     var showMore by remember { mutableStateOf(existing != null) }
+    var lookingUp by remember { mutableStateOf(false) }
+    val formScope = rememberCoroutineScope()
+    val formContext = LocalContext.current
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (existing != null) "Edit medication" else "Quick add a medication", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -677,6 +680,33 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
         TextButton(onClick = { showMore = !showMore }) { Text(if (showMore) "Less details ▴" else "More details (purpose, prescriber, refills…) ▾") }
         if (showMore) {
             OutlinedTextField(purpose, { purpose = it }, label = { Text("What it's for") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedButton(
+                enabled = !lookingUp,
+                onClick = {
+                    val queryName = name.trim()
+                    if (queryName.isBlank()) {
+                        error = "Enter a medication name first, then look up its purpose."
+                        return@OutlinedButton
+                    }
+                    lookingUp = true
+                    formScope.launch {
+                        val result = DrugLookup.lookupPurpose(formContext, queryName)
+                        lookingUp = false
+                        if (result != null) {
+                            purpose = result
+                            error = ""
+                        } else {
+                            error = "No description found for “$queryName”. Type the purpose manually."
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (lookingUp) "Looking up…" else "🔍 Look up purpose") }
+            Text(
+                "Fills “What it's for” from the FDA label (openFDA), falling back to Wikipedia. Review and edit before saving.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             OutlinedTextField(prescriber, { prescriber = it }, label = { Text("Prescribed by") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(pharmacy, { pharmacy = it }, label = { Text("Pharmacy") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
