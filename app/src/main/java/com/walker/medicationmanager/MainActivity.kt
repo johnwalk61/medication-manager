@@ -679,7 +679,7 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
         OutlinedTextField(instructions, { instructions = it }, label = { Text("Instructions") }, placeholder = { Text("e.g. Take with food. One tablet.") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
         TextButton(onClick = { showMore = !showMore }) { Text(if (showMore) "Less details ▴" else "More details (purpose, prescriber, refills…) ▾") }
         if (showMore) {
-            OutlinedTextField(purpose, { purpose = it }, label = { Text("What it's for") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(purpose, { purpose = it }, label = { Text("What is it?") }, modifier = Modifier.fillMaxWidth(), minLines = 3)
             OutlinedButton(
                 enabled = !lookingUp,
                 onClick = {
