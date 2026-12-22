@@ -369,6 +369,11 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = { if (totalToday == 0) 0f else doneToday.toFloat() / totalToday }, modifier = Modifier.fillMaxWidth())
             }
+            val streak = state.adherenceStreak()
+            if (streak > 0) {
+                Spacer(Modifier.height(6.dp))
+                Text("🔥 $streak-day perfect streak", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+            }
             if (refills.isNotEmpty()) {
                 val fmt = DateTimeFormatter.ofPattern("MMM d")
                 val refillText = refills.joinToString("\n") { med ->
@@ -754,6 +759,13 @@ fun DoctorScreen(state: AppState) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Adherence — last 14 days", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val streak = state.adherenceStreak()
+                if (streak > 0) {
+                    Text(
+                        "🔥 Current streak: $streak day${if (streak == 1) "" else "s"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 val chartToday = LocalDate.now()
                 for (offset in 13 downTo 0) {
                     val date = chartToday.minusDays(offset.toLong())

@@ -146,6 +146,7 @@ object Reminders {
         if (!isTest) {
             builder.addAction(android.R.drawable.ic_menu_agenda, "Mark all taken", actionPi("taken", 3000 + slot.ordinal))
             builder.addAction(android.R.drawable.ic_lock_idle_alarm, "Snooze 10 min", actionPi("snooze", 4000 + slot.ordinal))
+            builder.addAction(android.R.drawable.ic_lock_idle_alarm, "Snooze 1h", actionPi("snooze1h", 4500 + slot.ordinal))
         }
         try {
             NotificationManagerCompat.from(ctx).notify(5000 + slot.ordinal, builder.build())
@@ -269,6 +270,10 @@ class ReminderActionReceiver : BroadcastReceiver() {
             "snooze" -> {
                 Reminders.cancelNotification(context, slot)
                 Reminders.scheduleOne(context, slot, System.currentTimeMillis() + 10 * 60 * 1000, 6000 + slot.ordinal)
+            }
+            "snooze1h" -> {
+                Reminders.cancelNotification(context, slot)
+                Reminders.scheduleOne(context, slot, System.currentTimeMillis() + 60 * 60 * 1000, 6100 + slot.ordinal)
             }
         }
     }

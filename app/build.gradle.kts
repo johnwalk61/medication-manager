@@ -22,8 +22,8 @@ android {
         applicationId = "com.walker.medicationmanager"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "1.15"
+        versionCode = 17
+        versionName = "1.16"
     }
 
     signingConfigs {

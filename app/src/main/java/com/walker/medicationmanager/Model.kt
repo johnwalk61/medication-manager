@@ -150,6 +150,21 @@ data class AppState(
             ?: candidates.first()
     }
 
+    /** Consecutive perfect days ending today (or yesterday if today isn't complete yet). */
+    fun adherenceStreak(): Int {
+        var streak = 0
+        var date = LocalDate.now()
+        val (todayDone, todayTotal, _) = adherence(date)
+        if (todayTotal == 0 || todayDone < todayTotal) date = date.minusDays(1)
+        for (step in 0..365) {
+            val (done, total, _) = adherence(date)
+            if (total == 0 || done < total) break
+            streak++
+            date = date.minusDays(1)
+        }
+        return streak
+    }
+
     fun adherence(date: LocalDate): Triple<Int, Int, Int?> {
         var total = 0; var done = 0
         for (s in Slot.entries) for (m in medsForSlot(s, date)) {
