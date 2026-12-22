@@ -21,7 +21,10 @@ object DrugLookup {
         val name = cleanName(rawName) ?: return@withContext null
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val cacheKey = name.lowercase()
-        prefs.getString(cacheKey, null)?.let { return@withContext it }
+        // Ignore stale generic entries (e.g. a cached bare "Medication") and refetch.
+        prefs.getString(cacheKey, null)
+            ?.takeIf { it.length >= 20 && !it.equals("medication", ignoreCase = true) }
+            ?.let { return@withContext it }
         val found = openFdaPurpose(name) ?: wikipediaPurpose(name)
         if (found != null) prefs.edit().putString(cacheKey, found).apply()
         found
@@ -39,6 +42,8 @@ object DrugLookup {
     }
 
     private fun openFdaPurpose(name: String): String? {
+        var firstIndications: String? = null
+        var firstDescription: String? = null
         for (field in listOf("generic_name", "brand_name")) {
             val search = "openfda.$field:\"$name\""
             val text = httpGet(
@@ -46,12 +51,22 @@ object DrugLookup {
             ) ?: continue
             val results = runCatching { JSONObject(text).optJSONArray("results") }.getOrNull() ?: continue
             for (i in 0 until results.length()) {
-                val indications = results.optJSONObject(i)?.optJSONArray("indications_and_usage") ?: continue
-                val cleaned = cleanLabelText(indications.optString(0))
-                if (cleaned.isNotBlank()) return cleaned
+                val result = results.optJSONObject(i) ?: continue
+                if (firstIndications == null) {
+                    val cleaned = cleanLabelText(result.optJSONArray("indications_and_usage")?.optString(0).orEmpty())
+                    if (cleaned.isNotBlank()) firstIndications = cleaned
+                }
+                if (firstDescription == null) {
+                    val cleaned = cleanLabelText(result.optJSONArray("description")?.optString(0).orEmpty())
+                    if (cleaned.isNotBlank()) firstDescription = cleaned
+                }
             }
+            if (firstIndications != null && firstIndications!!.length >= 40) return firstIndications
         }
-        return null
+        return firstIndications?.takeIf { it.length >= 40 }
+            ?: firstDescription?.takeIf { it.length >= 40 }
+            ?: firstIndications
+            ?: firstDescription
     }
 
     private fun wikipediaPurpose(name: String): String? {
@@ -61,14 +76,18 @@ object DrugLookup {
         ) ?: return null
         val obj = runCatching { JSONObject(text) }.getOrNull() ?: return null
         val description = obj.optString("description").trim()
-        if (description.isNotBlank()) return description.take(240)
+        // A bare/generic description ("Medication") is useless — prefer the article text.
+        if (description.length >= 30 && !description.equals("medication", ignoreCase = true)) {
+            return description.take(240)
+        }
         val extract = obj.optString("extract").replace(Regex("\\s+"), " ").trim()
-        return if (extract.isBlank()) null else firstSentences(extract, 240, 2)
+        if (extract.isNotBlank()) return firstSentences(extract, 240, 2)
+        return description.takeIf { it.isNotBlank() }
     }
 
     private fun cleanLabelText(raw: String): String {
         var cleaned = raw.replace(Regex("\\s+"), " ").trim()
-        cleaned = cleaned.replace(Regex("(?i)^indications and usage\\s*[:\\-]?\\s*"), "")
+        cleaned = cleaned.replace(Regex("(?i)^(indications and usage|description)\\s*[:\\-]?\\s*"), "")
         return firstSentences(cleaned, 240, 2)
     }
 

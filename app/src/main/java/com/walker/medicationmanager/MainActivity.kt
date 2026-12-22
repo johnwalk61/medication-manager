@@ -685,7 +685,7 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
                 onClick = {
                     val queryName = name.trim()
                     if (queryName.isBlank()) {
-                        error = "Enter a medication name first, then look up its purpose."
+                        error = "Enter a medication name first, then look up its description."
                         return@OutlinedButton
                     }
                     lookingUp = true
@@ -696,14 +696,14 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
                             purpose = result
                             error = ""
                         } else {
-                            error = "No description found for “$queryName”. Type the purpose manually."
+                            error = "No description found for “$queryName”. Type it manually."
                         }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text(if (lookingUp) "Looking up…" else "🔍 Look up purpose") }
+            ) { Text(if (lookingUp) "Looking up…" else "🔍 Look up description") }
             Text(
-                "Fills “What it's for” from the FDA label (openFDA), falling back to Wikipedia. Review and edit before saving.",
+                "Fills “What it's for” with a short description of the med — FDA label indications/description (openFDA) first, falling back to Wikipedia. Review and edit before saving.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
