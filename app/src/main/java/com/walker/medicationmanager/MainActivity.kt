@@ -846,8 +846,12 @@ fun SettingsScreen(state: AppState, tick: Int, persist: () -> Unit) {
             Text("Speak reminders aloud", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Switch(checked = state.speakReminders, onCheckedChange = { state.speakReminders = it; persist() })
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Respect Do Not Disturb", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Switch(checked = state.speakHonorDnd, onCheckedChange = { state.speakHonorDnd = it; persist() })
+        }
         Text(
-            "When a reminder fires, your device's voice announces the slot and medication names. Uses system text-to-speech — no extra permission needed.",
+            "When a reminder fires, your device's voice announces the slot and medication names. Uses system text-to-speech — no extra permission needed. With Respect Do Not Disturb on, it only speaks while DND is off.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

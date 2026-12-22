@@ -152,6 +152,12 @@ object Reminders {
         } catch (e: SecurityException) { /* notification permission not granted yet */ }
     }
 
+    /** True when Do Not Disturb (or any interruption filter) is currently on. */
+    fun isDndOn(ctx: Context): Boolean {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        return runCatching { nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }.getOrDefault(false)
+    }
+
     /** Spoken version of the reminder body (no emoji), for text-to-speech. */
     fun spokenReminderText(slot: Slot, meds: List<Med>, missed: Boolean = false): String {
         val names = meds.joinToString(", ") { if (it.dosage.isNotBlank()) "${it.name} ${it.dosage}" else it.name }
@@ -238,7 +244,7 @@ class ReminderReceiver : BroadcastReceiver() {
         // Skip (but still reschedule for tomorrow) if nothing due or all taken.
         if (meds.isNotEmpty() && !meds.all { state.isTaken(LocalDate.now(), it.id, slot) }) {
             Reminders.showNotification(context, slot, meds, missed = isFollowup)
-            if (state.speakReminders) {
+            if (state.speakReminders && !(state.speakHonorDnd && Reminders.isDndOn(context))) {
                 // Keep the receiver (and process) alive until the utterance finishes.
                 val pending = goAsync()
                 Reminders.speak(context, Reminders.spokenReminderText(slot, meds, missed = isFollowup)) { pending.finish() }
