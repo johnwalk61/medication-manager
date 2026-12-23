@@ -325,9 +325,9 @@ fun CalendarScreen(state: AppState, tick: Int, persist: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (selected == today) {
                                     Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it, selected); persist() })
-                                    Text("${med.name} — ${med.dosage}${med.qtySuffix()}", style = if (taken) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
+                                    Text("${med.name} — ${med.displayDosageOn(selected)}", style = if (taken) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
                                 } else {
-                                    Text("${if (taken) "✓" else "○"} ${med.name} — ${med.dosage}${med.qtySuffix()} (${med.form})", style = MaterialTheme.typography.bodyMedium)
+                                    Text("${if (taken) "✓" else "○"} ${med.name} — ${med.displayDosageOn(selected)} (${med.form})", style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                         }
@@ -489,7 +489,7 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                                 Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it); persist() })
                                 Column {
-                                    Text("${med.name}${if (med.dosage.isNotBlank()) " — ${med.dosage}" else ""}${med.qtySuffix()} (${med.form})",
+                                    Text("${med.name}${med.displayDosageOn().let { if (it.isNotBlank()) " — $it" else "" }} (${med.form})",
                                         fontWeight = FontWeight.SemiBold,
                                         style = if (taken) MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else MaterialTheme.typography.bodyLarge)
                                     val detail = buildString {
@@ -520,7 +520,7 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("${med.name}${if (med.dosage.isNotBlank()) " — ${med.dosage}" else ""}${med.qtySuffix()} (${med.form})", fontWeight = FontWeight.SemiBold)
+                                    Text("${med.name}${med.displayDosageOn().let { if (it.isNotBlank()) " — $it" else "" }} (${med.form})", fontWeight = FontWeight.SemiBold)
                                     Text(buildString {
                                         append("Taken ${count}× today")
                                         if (lastLabel != null) append(" · last $lastLabel")
@@ -574,12 +574,13 @@ fun MedsScreen(state: AppState, tick: Int, onAdd: () -> Unit, onEdit: (Med) -> U
             items(list) { med ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
-                        Text("${med.name}${if (med.dosage.isNotBlank()) " — ${med.dosage}" else ""}${med.qtySuffix()} (${med.form})${if (med.prn) " · PRN" else ""}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text("${med.name}${med.displayDosageOn().let { if (it.isNotBlank()) " — $it" else "" }} (${med.form})${if (med.prn) " · PRN" else ""}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         Text(if (med.prn) "💊 As needed (PRN)" else med.slots.joinToString("  ") { "${it.icon} ${it.label}" })
                         val meta = listOfNotNull(
                             daysLongLabel(med.days).takeIf { !med.prn && !isDaily(med.days) }?.let { "Days: $it" },
                             med.purpose.takeIf { it.isNotBlank() }?.let { "For: $it" },
                             med.instructions.takeIf { it.isNotBlank() },
+                            med.dosePhaseNoteOn(),
                             med.prescriber.takeIf { it.isNotBlank() }?.let { "Dr: $it" },
                             med.pharmacy.takeIf { it.isNotBlank() }?.let { "Pharmacy: $it" },
                             med.stock?.let { qty ->
@@ -634,6 +635,16 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
     var notes by remember(existing?.id) { mutableStateOf(existing?.notes ?: "") }
     var quantity by remember(existing?.id) { mutableStateOf((existing?.quantityPerDose ?: 1).toString()) }
     var prn by remember(existing?.id) { mutableStateOf(existing?.prn ?: false) }
+    var halfEnabled by remember(existing?.id) { mutableStateOf(existing?.halfDoseEnabled ?: false) }
+    var halfLabel by remember(existing?.id) { mutableStateOf(existing?.halfDoseLabel ?: "1/2 tablet") }
+    var halfDays by remember(existing?.id) { mutableStateOf((existing?.halfDoseDays ?: 14).toString()) }
+    var halfStart by remember(existing?.id) {
+        mutableStateOf(
+            existing?.halfDoseStartDate?.takeIf { it.isNotBlank() }
+                ?: existing?.startDate?.takeIf { it.isNotBlank() }
+                ?: LocalDate.now().toString()
+        )
+    }
     var error by remember { mutableStateOf("") }
     var showMore by remember { mutableStateOf(existing != null) }
     var lookingUp by remember { mutableStateOf(false) }
@@ -658,6 +669,40 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
         }
         if (prn) Text("This med won't appear in the schedule or reminders — log each use from the “As-needed” section on Today.", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(quantity, { quantity = it.filter { c -> c.isDigit() } }, label = { Text("Quantity per dose (e.g. 2)") }, modifier = Modifier.width(200.dp), singleLine = true)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = halfEnabled, onCheckedChange = { halfEnabled = it })
+            Text("✂️ Start on a half dose, then switch to full", fontWeight = FontWeight.SemiBold)
+        }
+        if (halfEnabled) {
+            Text(
+                "Reminders, Today, Calendar and the doctor list show the half amount during the phase. It switches to the full dose automatically on the switch date — no edit needed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(halfLabel, { halfLabel = it }, label = { Text("Half dose") }, placeholder = { Text("1/2 tablet") }, modifier = Modifier.weight(1f), singleLine = true)
+                OutlinedTextField(halfDays, { halfDays = it.filter { c -> c.isDigit() } }, label = { Text("For days") }, placeholder = { Text("14") }, modifier = Modifier.weight(1f), singleLine = true)
+            }
+            OutlinedTextField(halfStart, { halfStart = it }, label = { Text("Half-dose start date") }, placeholder = { Text("YYYY-MM-DD") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            val switchPreview = remember(halfStart, halfDays) {
+                val daysNum = halfDays.toIntOrNull()
+                val startDate = runCatching { LocalDate.parse(halfStart.trim()) }.getOrNull()
+                if (daysNum != null && daysNum >= 1 && startDate != null) startDate.plusDays(daysNum.toLong()) else null
+            }
+            if (switchPreview != null) {
+                Text(
+                    "Switches to full dose on ${switchPreview.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy"))}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            } else {
+                Text(
+                    "Enter the start date as YYYY-MM-DD and days ≥ 1 to preview the switch date.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
         Text("Take at", fontWeight = FontWeight.Bold)
         Slot.entries.forEach { slot ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -725,6 +770,10 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
                 if (name.isBlank()) { error = "Please enter a medication name."; return@Button }
                 if (!prn && slots.isEmpty()) { error = "Pick at least one time of day (Morning, Lunch, Evening, or Bedtime) — or tick “As-needed (PRN)”. "; return@Button }
                 if (!prn && days.isEmpty()) { error = "Pick at least one day to take it (or leave all days selected for every day)."; return@Button }
+                if (halfEnabled) {
+                    if (runCatching { LocalDate.parse(halfStart.trim()) }.getOrNull() == null) { error = "Half-dose start date must be YYYY-MM-DD."; return@Button }
+                    if ((halfDays.toIntOrNull() ?: 0) < 1) { error = "Half-dose days must be at least 1."; return@Button }
+                }
                 val med = (existing ?: Med()).apply {
                     this.name = name.trim(); this.dosage = dosage.trim(); this.form = form
                     this.slots = Slot.entries.filter { it in slots }
@@ -735,6 +784,10 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
                     this.pharmacy = pharmacy.trim()
                     this.stock = stock.toIntOrNull(); this.lowStockAt = lowStockAt.toIntOrNull()
                     this.startDate = startDate.trim(); this.endDate = endDate.trim(); this.notes = notes.trim()
+                    this.halfDoseEnabled = halfEnabled
+                    this.halfDoseLabel = halfLabel.trim().ifBlank { "1/2 tablet" }
+                    this.halfDoseDays = (halfDays.toIntOrNull() ?: 14).coerceIn(1, 365)
+                    this.halfDoseStartDate = halfStart.trim().ifBlank { this.startDate.ifBlank { LocalDate.now().toString() } }
                 }
                 onSave(med)
             }) { Text(if (existing != null) "Save changes" else "Add medication") }
@@ -753,8 +806,10 @@ fun doctorText(state: AppState): String {
     if (meds.isEmpty()) sb.appendLine("No active medications.")
     for (m in meds) {
         sb.append("• ${m.name}")
-        if (m.dosage.isNotBlank()) sb.append(" ${m.dosage}")
-        sb.append("${m.qtySuffix()} (${m.form}) — ")
+        val doseText = m.displayDosageOn()
+        if (doseText.isNotBlank()) sb.append(" $doseText")
+        sb.append(" (${m.form}) — ")
+        m.dosePhaseNoteOn()?.let { sb.append("$it — ") }
         if (m.prn) {
             sb.append("As needed (PRN)")
         } else {

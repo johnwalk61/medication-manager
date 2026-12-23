@@ -114,7 +114,7 @@ object Reminders {
 
     fun showNotification(ctx: Context, slot: Slot, meds: List<Med>, isTest: Boolean = false, missed: Boolean = false) {
         ensureChannel(ctx)
-        val names = meds.joinToString(", ") { if (it.dosage.isNotBlank()) "${it.name} ${it.dosage}" else it.name }
+        val names = meds.joinToString(", ") { val d = it.displayDosageOn(); if (d.isNotBlank()) "${it.name} $d" else it.name }
         val title = when {
             isTest -> "💊 Medication reminders (test)"
             missed -> "⏰ Missed your ${slot.label} medications?"
@@ -161,7 +161,7 @@ object Reminders {
 
     /** Spoken version of the reminder body (no emoji), for text-to-speech. */
     fun spokenReminderText(slot: Slot, meds: List<Med>, missed: Boolean = false): String {
-        val names = meds.joinToString(", ") { if (it.dosage.isNotBlank()) "${it.name} ${it.dosage}" else it.name }
+        val names = meds.joinToString(", ") { val d = it.displayDosageOn(); if (d.isNotBlank()) "${it.name} $d" else it.name }
         return if (missed) {
             "Missed your ${slot.label} medications. They weren't marked taken yet: $names"
         } else {

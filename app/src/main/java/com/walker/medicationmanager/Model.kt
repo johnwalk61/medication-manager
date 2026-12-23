@@ -58,17 +58,66 @@ data class Med(
     var quantityPerDose: Int = 1,
     /** As-needed medication: no fixed schedule, logged on demand. */
     var prn: Boolean = false,
+    /** Optional starting half-dose phase: take [halfDoseLabel] for [halfDoseDays]
+     *  days from [halfDoseStartDate], then switch to the full dose automatically. */
+    var halfDoseEnabled: Boolean = false,
+    var halfDoseLabel: String = "1/2 tablet",
+    var halfDoseDays: Int = 14,
+    var halfDoseStartDate: String = "",
 ) {
     fun qtySuffix(): String = if (quantityPerDose > 1) " ×$quantityPerDose" else ""
+
+    fun halfDoseStart(): LocalDate? =
+        halfDoseStartDate.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+    /** First date back on the full dose (halfDoseStart + halfDoseDays). */
+    fun halfDoseSwitchDate(): LocalDate? =
+        halfDoseStart()?.plusDays(halfDoseDays.coerceAtLeast(1).toLong())
+
+    fun isHalfDoseOn(date: LocalDate = LocalDate.now()): Boolean {
+        if (!halfDoseEnabled) return false
+        val start = halfDoseStart() ?: return false
+        val switch = halfDoseSwitchDate() ?: return false
+        return !date.isBefore(start) && date.isBefore(switch)
+    }
+
+    /** Fraction of a full dose taken during the half phase, parsed from the label. */
+    fun halfDoseFraction(): Double = when {
+        halfDoseLabel.contains("1/4") -> 0.25
+        halfDoseLabel.contains("3/4") -> 0.75
+        else -> 0.5
+    }
+
+    fun effectiveQuantityOn(date: LocalDate = LocalDate.now()): Double =
+        if (isHalfDoseOn(date)) quantityPerDose * halfDoseFraction() else quantityPerDose.toDouble()
+
+    /** Dose text to show on [date]: the half label during the phase, full dose after. */
+    fun displayDosageOn(date: LocalDate = LocalDate.now()): String {
+        if (isHalfDoseOn(date)) return halfDoseLabel.trim().ifBlank { "1/2 dose" }
+        return listOf(dosage.trim(), qtySuffix().trim()).filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    /** Short phase note for lists, e.g. "✂️ Half dose (1/2 tablet) until Jan 5, then full 10 mg". */
+    fun dosePhaseNoteOn(date: LocalDate = LocalDate.now()): String? {
+        if (!halfDoseEnabled) return null
+        val fmt = DateTimeFormatter.ofPattern("MMM d")
+        val switch = halfDoseSwitchDate() ?: return null
+        val full = listOf(dosage.trim(), qtySuffix().trim()).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "full dose" }
+        return when {
+            isHalfDoseOn(date) -> "✂️ Half dose (${halfDoseLabel.trim().ifBlank { "1/2" }}) until ${switch.format(fmt)}, then full $full"
+            !date.isBefore(switch) -> "Full dose (switched ${switch.format(fmt)})"
+            else -> "✂️ Half dose starts ${halfDoseStart()?.format(fmt) ?: ""}, then full $full"
+        }
+    }
     fun isLowStock(): Boolean = stock != null && lowStockAt != null && stock!! <= lowStockAt!!
     /** Days from [from] until stock can't cover a full scheduled dose (null = untracked, PRN, or >1 year). */
     fun daysOfStockLeft(from: LocalDate = LocalDate.now()): Int? {
         val initial = stock ?: return null
         if (prn) return null
-        var remaining = initial
+        var remaining = initial.toDouble()
         var date = from
         for (step in 0..370) {
-            val need = slots.count { isScheduledOn(date) } * quantityPerDose.coerceAtLeast(1)
+            val need = slots.count { isScheduledOn(date) } * effectiveQuantityOn(date)
             if (need > 0 && remaining < need) {
                 return java.time.temporal.ChronoUnit.DAYS.between(from, date).toInt()
             }
@@ -112,9 +161,9 @@ data class AppState(
         } else {
             prnTaken[key] = "$newCount|${java.time.Instant.now()}"
             if (delta > 0 && med.stock != null && med.stock!! > 0) {
-                med.stock = maxOf(0, med.stock!! - med.quantityPerDose * delta)
+                med.stock = maxOf(0, med.stock!! - kotlin.math.round(med.effectiveQuantityOn(date) * delta).toInt())
             } else if (delta < 0 && med.stock != null) {
-                med.stock = med.stock!! + med.quantityPerDose
+                med.stock = med.stock!! + kotlin.math.round(med.effectiveQuantityOn(date) * (-delta)).toInt()
             }
         }
     }
@@ -130,10 +179,10 @@ data class AppState(
         if (value) {
             if (key !in taken) {
                 taken[key] = java.time.Instant.now().toString()
-                if (med?.stock != null && med.stock!! > 0) med.stock = maxOf(0, med.stock!! - med.quantityPerDose)
+                if (med?.stock != null && med.stock!! > 0) med.stock = maxOf(0, med.stock!! - kotlin.math.round(med.effectiveQuantityOn(date)).toInt())
             }
         } else {
-            if (taken.remove(key) != null && med?.stock != null) med.stock = med.stock!! + med.quantityPerDose
+            if (taken.remove(key) != null && med?.stock != null) med.stock = med.stock!! + kotlin.math.round(med.effectiveQuantityOn(date)).toInt()
         }
     }
 
@@ -222,6 +271,10 @@ object Store {
             if (m.lowStockAt != null) o.put("lowStockAt", m.lowStockAt)
             o.put("startDate", m.startDate); o.put("endDate", m.endDate); o.put("notes", m.notes); o.put("active", m.active)
             o.put("quantityPerDose", m.quantityPerDose); o.put("prn", m.prn)
+            o.put("halfDoseEnabled", m.halfDoseEnabled)
+            if (m.halfDoseEnabled) {
+                o.put("halfDoseLabel", m.halfDoseLabel); o.put("halfDoseDays", m.halfDoseDays); o.put("halfDoseStartDate", m.halfDoseStartDate)
+            }
             meds.put(o)
         }
         root.put("meds", meds)
@@ -268,6 +321,10 @@ object Store {
                     notes = o.optString("notes"), active = o.optBoolean("active", true),
                     quantityPerDose = o.optInt("quantityPerDose", 1).coerceAtLeast(1),
                     prn = o.optBoolean("prn", false),
+                    halfDoseEnabled = o.optBoolean("halfDoseEnabled", false),
+                    halfDoseLabel = o.optString("halfDoseLabel", "1/2 tablet"),
+                    halfDoseDays = o.optInt("halfDoseDays", 14).coerceIn(1, 365),
+                    halfDoseStartDate = o.optString("halfDoseStartDate", ""),
                 )
             )
         }
