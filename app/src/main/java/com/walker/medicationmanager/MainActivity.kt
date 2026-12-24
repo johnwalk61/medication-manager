@@ -488,25 +488,28 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                         Text("🕗 ${fmtTime(slot.time(state))} · $statusText · $done/${dueMeds.size} taken${if (meds.size > dueMeds.size) " · ${meds.size - dueMeds.size} skipped" else ""}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         if (dueMeds.isNotEmpty() && done < dueMeds.size) {
                             Button(onClick = { dueMeds.forEach { state.setTaken(it.id, slot, true) }; persist() }) { Text("✓ Take all") }
-                            Spacer(Modifier.width(6.dp))
-                            OutlinedButton(onClick = {
-                                dueMeds.filterNot { state.isTaken(today, it.id, slot) }
-                                    .forEach { state.setSkipped(it.id, slot, true) }
-                                persist()
-                            }) { Text("Skip untaken") }
                         } else if (meds.isNotEmpty()) {
                             OutlinedButton(onClick = { meds.forEach { state.setTaken(it.id, slot, false) }; persist() }) { Text("Uncheck all") }
                         }
                     }
                     if (expanded) {
                         if (meds.isEmpty()) Text("Nothing scheduled.", style = MaterialTheme.typography.bodyMedium)
+                        if (dueMeds.any { !state.isTaken(today, it.id, slot) }) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                OutlinedButton(onClick = {
+                                    dueMeds.filterNot { state.isTaken(today, it.id, slot) }
+                                        .forEach { state.setSkipped(it.id, slot, true) }
+                                    persist()
+                                }) { Text("Skip untaken") }
+                            }
+                        }
                         meds.forEach { med ->
                             val taken = state.isTaken(today, med.id, slot)
                             val takenAt = state.takenAt(today, med.id, slot)
                             val skipped = state.isSkipped(today, med.id, slot)
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                                 Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it); persist() })
-                                Column {
+                                Column(Modifier.weight(1f)) {
                                     Text("${med.name}${med.displayDosageOn().let { if (it.isNotBlank()) " — $it" else "" }} (${med.form})",
                                         fontWeight = FontWeight.SemiBold,
                                         style = if (taken || skipped) MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else MaterialTheme.typography.bodyLarge, color = if (skipped) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)

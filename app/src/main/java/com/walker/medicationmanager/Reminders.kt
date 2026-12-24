@@ -153,10 +153,17 @@ object Reminders {
         } catch (e: SecurityException) { /* notification permission not granted yet */ }
     }
 
-    /** True when Do Not Disturb (or any interruption filter) is currently on. */
+    /** True when Do Not Disturb (or any interruption filter) is currently on.
+     *  Falls back to silent/vibrate ringer mode, since some quiet modes
+     *  don't raise the interruption filter third-party apps can read. */
     fun isDndOn(ctx: Context): Boolean {
-        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
-        return runCatching { nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }.getOrDefault(false)
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val filterDnd = runCatching {
+            nm?.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        }.getOrDefault(false)
+        if (filterDnd) return true
+        val am = ctx.getSystemService(android.media.AudioManager::class.java)
+        return runCatching { am?.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL }.getOrDefault(false)
     }
 
     /** Spoken version of the reminder body (no emoji), for text-to-speech. */
