@@ -18,7 +18,10 @@ format, so backups move freely between the web and Android versions.
 
 - Today view: Morning / Lunch / Evening / Bedtime checklist with times taken,
   "mark all taken", progress, next-dose, due/past-due badges, stock decrement
-  and low-stock refill warnings.
+  and low-stock refill warnings. Any single dose (Today, Calendar, or Missed
+  yesterday) can be **Skipped** — excused from adherence/missed counts and
+  reminders, reversible with Unskip — and adding a new med automatically
+  skips today's already-past slots so they don't count as missed.
 - Medications: quick-add/edit (name, dose, form, times of day, instructions,
   purpose, prescriber, pharmacy, stock/refill threshold, dates, notes),
   search, pause/resume, delete.

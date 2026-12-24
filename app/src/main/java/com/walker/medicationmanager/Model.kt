@@ -146,6 +146,9 @@ data class AppState(
     var speakHonorDnd: Boolean = false,
     // key: "YYYY-MM-DD|medId|slotId" -> ISO-8601 timestamp string
     var taken: MutableMap<String, String> = mutableMapOf(),
+    // Excused doses (removed from a day's schedule without penalty):
+    // key: "YYYY-MM-DD|medId|slotId" -> ISO-8601 timestamp string
+    var skipped: MutableMap<String, String> = mutableMapOf(),
     // PRN log: key "YYYY-MM-DD|medId" -> "count|lastIsoTimestamp"
     var prnTaken: MutableMap<String, String> = mutableMapOf(),
 ) {
@@ -172,11 +175,33 @@ data class AppState(
         activeMeds().filter { slot in it.slots && it.isScheduledOn(date) }
     fun takenAt(date: LocalDate, medId: String, slot: Slot): String? = taken["${date}|$medId|${slot.id}"]
     fun isTaken(date: LocalDate, medId: String, slot: Slot): Boolean = takenAt(date, medId, slot) != null
+    fun isSkipped(date: LocalDate, medId: String, slot: Slot): Boolean = skipped.containsKey("${date}|$medId|${slot.id}")
+
+    /** Mark a single dose occurrence excused: removed from the day's counts,
+     *  reminders and missed lists without penalty (e.g. a med added in the
+     *  afternoon whose morning slot is already past). Reversible. */
+    fun setSkipped(medId: String, slot: Slot, value: Boolean, date: LocalDate = LocalDate.now()) {
+        val key = "$date|$medId|${slot.id}"
+        val med = meds.firstOrNull { it.id == medId }
+        if (value) {
+            if (taken.remove(key) != null && med?.stock != null) {
+                med.stock = med.stock!! + kotlin.math.round(med.effectiveQuantityOn(date)).toInt()
+            }
+            skipped[key] = java.time.Instant.now().toString()
+        } else {
+            skipped.remove(key)
+        }
+    }
+
+    /** Meds still actionable for [slot] on [date]: scheduled and not skipped. */
+    fun dueMedsForSlot(slot: Slot, date: LocalDate = LocalDate.now()): List<Med> =
+        medsForSlot(slot, date).filterNot { isSkipped(date, it.id, slot) }
 
     fun setTaken(medId: String, slot: Slot, value: Boolean, date: LocalDate = LocalDate.now()) {
         val key = "$date|$medId|${slot.id}"
         val med = meds.firstOrNull { it.id == medId }
         if (value) {
+            skipped.remove(key)
             if (key !in taken) {
                 taken[key] = java.time.Instant.now().toString()
                 if (med?.stock != null && med.stock!! > 0) med.stock = maxOf(0, med.stock!! - kotlin.math.round(med.effectiveQuantityOn(date)).toInt())
@@ -190,7 +215,7 @@ data class AppState(
     fun nextDueSlot(date: LocalDate = LocalDate.now()): Slot? {
         val nowMinutes = LocalTime.now().let { it.hour * 60 + it.minute }
         val candidates = Slot.entries.filter { slot ->
-            val meds = medsForSlot(slot, date)
+            val meds = dueMedsForSlot(slot, date)
             meds.isNotEmpty() && !meds.all { isTaken(date, it.id, slot) }
         }.sortedBy { it.time(this).let { t -> t.hour * 60 + t.minute } }
         if (candidates.isEmpty()) return null
@@ -207,7 +232,11 @@ data class AppState(
         if (todayTotal == 0 || todayDone < todayTotal) date = date.minusDays(1)
         for (step in 0..365) {
             val (done, total, _) = adherence(date)
-            if (total == 0 || done < total) break
+            if (total == 0) { // nothing counted (e.g. everything skipped): neutral day, streak carries on
+                date = date.minusDays(1)
+                continue
+            }
+            if (done < total) break
             streak++
             date = date.minusDays(1)
         }
@@ -217,6 +246,7 @@ data class AppState(
     fun adherence(date: LocalDate): Triple<Int, Int, Int?> {
         var total = 0; var done = 0
         for (s in Slot.entries) for (m in medsForSlot(s, date)) {
+            if (isSkipped(date, m.id, s)) continue
             total++; if (isTaken(date, m.id, s)) done++
         }
         val pct = if (total == 0) null else (done * 100.0 / total).toInt()
@@ -290,6 +320,9 @@ object Store {
         val taken = JSONObject()
         for ((k, v) in state.taken) taken.put(k, v)
         root.put("taken", taken)
+        val skipped = JSONObject()
+        for ((k, v) in state.skipped) skipped.put(k, v)
+        root.put("skipped", skipped)
         val prnTaken = JSONObject()
         for ((k, v) in state.prnTaken) prnTaken.put(k, v)
         root.put("prnTaken", prnTaken)
@@ -342,6 +375,11 @@ object Store {
         if (taken != null) {
             val keys = taken.keys()
             while (keys.hasNext()) { val k = keys.next(); state.taken[k] = taken.optString(k) }
+        }
+        val skipped = root.optJSONObject("skipped")
+        if (skipped != null) {
+            val keys = skipped.keys()
+            while (keys.hasNext()) { val k = keys.next(); state.skipped[k] = skipped.optString(k) }
         }
         val prnTaken = root.optJSONObject("prnTaken")
         if (prnTaken != null) {

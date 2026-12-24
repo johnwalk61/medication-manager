@@ -243,8 +243,9 @@ fun nextDoseText(state: AppState): String {
 }
 
 fun slotStatus(state: AppState, slot: Slot): Pair<String, String> {
-    val meds = state.medsForSlot(slot); val today = LocalDate.now()
-    if (meds.isEmpty()) return "nothing scheduled" to ""
+    val allMeds = state.medsForSlot(slot); val today = LocalDate.now()
+    val meds = state.dueMedsForSlot(slot)
+    if (meds.isEmpty()) return if (allMeds.isEmpty()) "nothing scheduled" to "" else "all skipped" to "done"
     if (meds.all { state.isTaken(today, it.id, slot) }) return "✓ done" to "done"
     val nowM = LocalTime.now().let { it.hour * 60 + it.minute }
     val tM = slot.time(state).let { it.hour * 60 + it.minute }
@@ -322,12 +323,17 @@ fun CalendarScreen(state: AppState, tick: Int, persist: () -> Unit) {
                         Text("${slot.icon} ${slot.label}", fontWeight = FontWeight.Bold)
                         dayMeds.forEach { med ->
                             val taken = state.isTaken(selected, med.id, slot)
+                            val skipped = state.isSkipped(selected, med.id, slot)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (selected == today) {
                                     Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it, selected); persist() })
-                                    Text("${med.name} — ${med.displayDosageOn(selected)}", style = if (taken) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
+                                    Text("${med.name} — ${med.displayDosageOn(selected)}", style = if (taken) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge, color = if (skipped) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                                 } else {
-                                    Text("${if (taken) "✓" else "○"} ${med.name} — ${med.displayDosageOn(selected)} (${med.form})", style = MaterialTheme.typography.bodyMedium)
+                                    Text("${if (taken) "✓" else "○"} ${med.name} — ${med.displayDosageOn(selected)} (${med.form})${if (skipped) " · skipped" else ""}", style = MaterialTheme.typography.bodyMedium, color = if (skipped) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedButton(onClick = { state.setSkipped(med.id, slot, !skipped, selected); persist() }) {
+                                    Text(if (skipped) "Unskip" else "Skip")
                                 }
                             }
                         }
@@ -417,7 +423,7 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
             val yesterday = today.minusDays(1)
             val missed = Slot.entries.flatMap { slot ->
                 state.medsForSlot(slot, yesterday)
-                    .filter { !state.isTaken(yesterday, it.id, slot) }
+                    .filter { !state.isTaken(yesterday, it.id, slot) && !state.isSkipped(yesterday, it.id, slot) }
                     .map { slot to it }
             }
             if (missed.isNotEmpty()) {
@@ -449,6 +455,10 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                                 OutlinedButton(onClick = { state.setTaken(med.id, slot, true, yesterday); persist() }) {
                                     Text("Took late")
                                 }
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedButton(onClick = { state.setSkipped(med.id, slot, true, yesterday); persist() }) {
+                                    Text("Skip")
+                                }
                             }
                         }
                     }
@@ -460,9 +470,10 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
         }
         items(Slot.entries.toList()) { slot ->
             val meds = state.medsForSlot(slot)
+            val dueMeds = state.dueMedsForSlot(slot)
             val (statusText, _) = slotStatus(state, slot)
             val done = meds.count { state.isTaken(today, it.id, slot) }
-            val allTaken = meds.isNotEmpty() && done == meds.size
+            val allTaken = dueMeds.isNotEmpty() && done == dueMeds.size
             val expanded = expandedOverrides[slot.id] ?: (!allTaken && meds.isNotEmpty())
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
@@ -474,9 +485,15 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                         Spacer(Modifier.width(6.dp))
                         Text("${slot.icon} ${slot.label}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(8.dp))
-                        Text("🕗 ${fmtTime(slot.time(state))} · $statusText · $done/${meds.size} taken", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        if (meds.isNotEmpty() && done < meds.size) {
-                            Button(onClick = { meds.forEach { state.setTaken(it.id, slot, true) }; persist() }) { Text("✓ Take all") }
+                        Text("🕗 ${fmtTime(slot.time(state))} · $statusText · $done/${dueMeds.size} taken${if (meds.size > dueMeds.size) " · ${meds.size - dueMeds.size} skipped" else ""}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        if (dueMeds.isNotEmpty() && done < dueMeds.size) {
+                            Button(onClick = { dueMeds.forEach { state.setTaken(it.id, slot, true) }; persist() }) { Text("✓ Take all") }
+                            Spacer(Modifier.width(6.dp))
+                            OutlinedButton(onClick = {
+                                dueMeds.filterNot { state.isTaken(today, it.id, slot) }
+                                    .forEach { state.setSkipped(it.id, slot, true) }
+                                persist()
+                            }) { Text("Skip untaken") }
                         } else if (meds.isNotEmpty()) {
                             OutlinedButton(onClick = { meds.forEach { state.setTaken(it.id, slot, false) }; persist() }) { Text("Uncheck all") }
                         }
@@ -486,18 +503,24 @@ fun TodayScreen(state: AppState, tick: Int, persist: () -> Unit) {
                         meds.forEach { med ->
                             val taken = state.isTaken(today, med.id, slot)
                             val takenAt = state.takenAt(today, med.id, slot)
+                            val skipped = state.isSkipped(today, med.id, slot)
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                                 Checkbox(checked = taken, onCheckedChange = { state.setTaken(med.id, slot, it); persist() })
                                 Column {
                                     Text("${med.name}${med.displayDosageOn().let { if (it.isNotBlank()) " — $it" else "" }} (${med.form})",
                                         fontWeight = FontWeight.SemiBold,
-                                        style = if (taken) MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else MaterialTheme.typography.bodyLarge)
+                                        style = if (taken || skipped) MaterialTheme.typography.bodyMedium.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else MaterialTheme.typography.bodyLarge, color = if (skipped) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
                                     val detail = buildString {
                                         if (med.instructions.isNotBlank()) append(med.instructions)
                                         if (taken && takenAt != null) append(" · taken ${try { LocalTime.parse(takenAt.substring(11, 19)).format(DateTimeFormatter.ofPattern("h:mm a")) } catch (e: Exception) { "" }}")
+                                        if (skipped) append(" · skipped")
                                         if (med.isLowStock()) append("  ⚠ ${med.stock} left — refill soon")
                                     }
                                     if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedButton(onClick = { state.setSkipped(med.id, slot, !skipped); persist() }) {
+                                    Text(if (skipped) "Unskip" else "Skip")
                                 }
                             }
                         }
@@ -788,6 +811,21 @@ fun MedFormScreen(state: AppState, existing: Med?, onCancel: () -> Unit, onSave:
                     this.halfDoseLabel = halfLabel.trim().ifBlank { "1/2 tablet" }
                     this.halfDoseDays = (halfDays.toIntOrNull() ?: 14).coerceIn(1, 365)
                     this.halfDoseStartDate = halfStart.trim().ifBlank { this.startDate.ifBlank { LocalDate.now().toString() } }
+                }
+                // New med (or newly added slots): today's already-past slots can't
+                // be taken in the past — excuse them automatically instead of
+                // counting them as missed.
+                if (!med.prn) {
+                    val todayDate = LocalDate.now()
+                    if (med.isScheduledOn(todayDate)) {
+                        val slotsToExcuse = if (existing == null) med.slots
+                            else med.slots.filter { it !in existing.slots }
+                        slotsToExcuse.forEach { slot ->
+                            if (slot.time(state) < LocalTime.now()) {
+                                state.setSkipped(med.id, slot, true, todayDate)
+                            }
+                        }
+                    }
                 }
                 onSave(med)
             }) { Text(if (existing != null) "Save changes" else "Add medication") }

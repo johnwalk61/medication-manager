@@ -225,7 +225,7 @@ object Reminders {
         for (slot in Slot.entries) {
             val meds = state.medsForSlot(slot, today)
             if (meds.isEmpty()) continue
-            val remaining = meds.filterNot { state.isTaken(today, it.id, slot) }
+            val remaining = meds.filterNot { state.isTaken(today, it.id, slot) || state.isSkipped(today, it.id, slot) }
             when {
                 remaining.isEmpty() -> cancelNotification(ctx, slot)
                 remaining.size < meds.size && isSlotNotificationActive(ctx, slot) ->
@@ -240,7 +240,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val slotId = intent.getStringExtra(Reminders.EXTRA_SLOT) ?: return
         val slot = Slot.fromId(slotId) ?: return
         val state = Store.load(context)
-        val meds = state.medsForSlot(slot)
+        val meds = state.dueMedsForSlot(slot)
         val isFollowup = intent.getBooleanExtra(Reminders.EXTRA_FOLLOWUP, false)
         // Skip (but still reschedule for tomorrow) if nothing due or all taken.
         if (meds.isNotEmpty() && !meds.all { state.isTaken(LocalDate.now(), it.id, slot) }) {
@@ -262,7 +262,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
         val state = Store.load(context)
         when (intent.getStringExtra(Reminders.EXTRA_ACTION)) {
             "taken" -> {
-                for (m in state.medsForSlot(slot)) state.setTaken(m.id, slot, true)
+                for (m in state.dueMedsForSlot(slot)) state.setTaken(m.id, slot, true)
                 Store.save(context, state)
                 MedWidgetProvider.updateAll(context)
                 Reminders.cancelNotification(context, slot)
