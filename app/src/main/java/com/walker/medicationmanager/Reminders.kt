@@ -154,16 +154,40 @@ object Reminders {
     }
 
     /** True when Do Not Disturb (or any interruption filter) is currently on.
-     *  Falls back to silent/vibrate ringer mode, since some quiet modes
-     *  don't raise the interruption filter third-party apps can read. */
+     *  Interruption filter only: vibrate/silent ringer mode is a normal ring
+     *  setting, not DND — treating it as quiet time suppressed all speech. */
     fun isDndOn(ctx: Context): Boolean {
-        val nm = ctx.getSystemService(NotificationManager::class.java)
-        val filterDnd = runCatching {
-            nm?.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
-        }.getOrDefault(false)
-        if (filterDnd) return true
-        val am = ctx.getSystemService(android.media.AudioManager::class.java)
-        return runCatching { am?.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL }.getOrDefault(false)
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        return runCatching { nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }.getOrDefault(false)
+    }
+
+    /** True when the device is lying face down (gravity along -Z, sampled
+     *  briefly via the accelerometer). Fails open (false) on timeout. */
+    fun isFaceDown(ctx: Context, onResult: (Boolean) -> Unit) {
+        val sm = ctx.getSystemService(android.hardware.SensorManager::class.java)
+        val accel = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
+        if (sm == null || accel == null) {
+            onResult(false)
+            return
+        }
+        var done = false
+        val listener = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(event: android.hardware.SensorEvent) {
+                if (done) return
+                done = true
+                sm.unregisterListener(this)
+                onResult(event.values[2] < -6.5f)
+            }
+            override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+        }
+        sm.registerListener(listener, accel, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!done) {
+                done = true
+                sm.unregisterListener(listener)
+                onResult(false)
+            }
+        }, 900)
     }
 
     /** Spoken version of the reminder body (no emoji), for text-to-speech. */
@@ -252,10 +276,17 @@ class ReminderReceiver : BroadcastReceiver() {
         // Skip (but still reschedule for tomorrow) if nothing due or all taken.
         if (meds.isNotEmpty() && !meds.all { state.isTaken(LocalDate.now(), it.id, slot) }) {
             Reminders.showNotification(context, slot, meds, missed = isFollowup)
-            if (state.speakReminders && !(state.speakHonorDnd && Reminders.isDndOn(context))) {
+            if (state.speakReminders) {
                 // Keep the receiver (and process) alive until the utterance finishes.
                 val pending = goAsync()
-                Reminders.speak(context, Reminders.spokenReminderText(slot, meds, missed = isFollowup)) { pending.finish() }
+                Reminders.isFaceDown(context) { faceDown ->
+                    val suppress = state.speakHonorDnd && (faceDown || Reminders.isDndOn(context))
+                    if (!suppress) {
+                        Reminders.speak(context, Reminders.spokenReminderText(slot, meds, missed = isFollowup)) { pending.finish() }
+                    } else {
+                        pending.finish()
+                    }
+                }
             }
         }
         Reminders.scheduleAll(context, state)
